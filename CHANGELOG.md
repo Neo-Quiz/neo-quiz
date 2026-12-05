@@ -13,6 +13,9 @@ release notes.
 
 ## [Unreleased]
 
+### Added
+- The list of assignments to hand in is also written to `moodle-devoirs.json` in the app's data folder, for local tools
+
 ## [1.21.32] - 2026-10-28
 
 ### Fixed

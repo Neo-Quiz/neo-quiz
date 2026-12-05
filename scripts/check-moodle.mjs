@@ -776,11 +776,12 @@ await withSrcModule(mods, async (pur, noms, client, disque, api, garde, jetonMod
 		const reglages = {
 			lire: async k => store[k], ecrire: async (k, v) => { store[k] = JSON.parse(JSON.stringify(v)); }, supprimer: async k => { delete store[k]; },
 		};
+		const donnees = path.join(base, "..data-" + crypto.randomBytes(3).toString("hex"));
 		const svc = impl.creerMoodle({
-			racine: () => base, garde, planifier, ouvrirChemin: async p => { chemins.push(p); return true; }, reglages: () => reglages, dossierDonnees: path.join(base, "..data-" + crypto.randomBytes(3).toString("hex")),
+			racine: () => base, garde, planifier, ouvrirChemin: async p => { chemins.push(p); return true; }, reglages: () => reglages, dossierDonnees: donnees,
 			chiffrement: crypt, ouvrirExterne: async u => { opened.push(u); }, envoyer: e => pushes.push(e), signalerNouveaux: () => { signals.n++; }, maintenant: () => now(), essai: T, essaiSansLimite: !limites, budget, limitee,
 		});
-		return { svc, opened, pushes, store, chemins, signals };
+		return { svc, opened, pushes, store, chemins, signals, donnees };
 	}
 	const everything = []; // every value handed to the window, across the service cases
 
@@ -1357,6 +1358,51 @@ await withSrcModule(mods, async (pur, noms, client, disque, api, garde, jetonMod
 			clock += 5000;
 			for (const bad of ["23", -1, 0, 1.5, null]) assert.equal(await t.svc.deposer(bad), false);
 			assert.equal(t.chemins.length, 2);
+		} finally { stop(m.s); stop(other.s); }
+	});
+	await test("service: the to-hand-in file lists visible assignments", async () => {
+		const { m, other } = await fakeMoodle();
+		let clock = Date.now();
+		const t = newService({ root: m.root, base: tmpdir(), store: { moodle: { site: m.root } }, now: () => clock });
+		const lire = () => fs.readFileSync(path.join(t.donnees, "moodle-devoirs.json"), "utf-8");
+		try {
+			await t.svc.connecter();
+			await t.svc.recevoirJeton(link(new URL(t.opened[0]).searchParams.get("passport"), TOKEN, m.root));
+			await t.svc.devoirs();
+			const brut = lire();
+			const f = JSON.parse(brut);
+			assert.equal(f.version, 1);
+			assert.equal(f.expired, false);
+			assert.deepEqual(f.devoirs.map(d => [d.cmid, d.courseId, d.name, d.url]), [[23, 1, "Rendu TP1", `${m.root}/mod/assign/view.php?id=23`]]);
+			assert.ok(Math.abs(f.at - clock) < 1000);
+			assert.ok(!brut.includes(TOKEN) && !brut.includes("fullname") && !brut.includes("userid"), "no secret nor identity in the file");
+			await t.svc.ignorerDevoir(23, true);
+			clock += 6 * 60 * 1000;
+			await t.svc.devoirs();
+			assert.deepEqual(JSON.parse(lire()).devoirs, [], "a hidden assignment is absent");
+			assert.deepEqual(fs.readdirSync(t.donnees).filter(n => n.endsWith(".tmp")), []);
+		} finally { stop(m.s); stop(other.s); }
+	});
+	await test("service: the to-hand-in file follows expiry", async () => {
+		const opts = {};
+		const { m, other } = await fakeMoodle(opts);
+		let clock = Date.now();
+		const t = newService({ root: m.root, base: tmpdir(), store: { moodle: { site: m.root, courses: [1] } }, now: () => clock });
+		const lire = () => JSON.parse(fs.readFileSync(path.join(t.donnees, "moodle-devoirs.json"), "utf-8"));
+		try {
+			await t.svc.connecter();
+			await t.svc.recevoirJeton(link(new URL(t.opened[0]).searchParams.get("passport"), TOKEN, m.root));
+			await t.svc.devoirs();
+			const avant = lire();
+			assert.equal(avant.expired, false);
+			assert.equal(avant.devoirs.length, 1);
+			opts.expired = true;
+			clock += 60_000;
+			assert.equal((await t.svc.synchroniser()).erreur, "expired");
+			const apres = lire();
+			assert.equal(apres.expired, true);
+			assert.ok(apres.at > avant.at);
+			assert.deepEqual(apres.devoirs, avant.devoirs);
 		} finally { stop(m.s); stop(other.s); }
 	});
 	await test("auto download: after sign-in, at start and every hour (fake clock); never when `auto` is false", async () => {

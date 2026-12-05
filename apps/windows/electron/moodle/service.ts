@@ -429,9 +429,45 @@ export function creerMoodle(deps: DepsMoodle): ServiceMoodle {
 	async function pousser(): Promise<void> {
 		try { deps.envoyer(await etat()); } catch { /* the window may be gone */ }
 	}
+	const fichierDevoirs = path.join(deps.dossierDonnees, "moodle-devoirs.json");
+	let ecritureDevoirs: Promise<unknown> = Promise.resolve();
+	/** Writes the visible assignments to hand in to `moodle-devoirs.json` (tmp then
+	    rename), for local tools. Never a token, a user id or a name: only what the
+	    window lists, with the page URL. `liste === null` keeps the list already in
+	    the file (the token expired: only `expired` and `at` change). A failure is
+	    logged and never interrupts a sync. Writes are serialised. */
+	function ecrireDevoirs(liste: DevoirBrut[] | null, expired: boolean): Promise<void> {
+		const run = ecritureDevoirs.then(async () => {
+			let devoirs: unknown[];
+			if (liste === null) {
+				devoirs = [];
+				try {
+					const v: unknown = JSON.parse(await fs.readFile(fichierDevoirs, "utf-8"));
+					const l = (v as { devoirs?: unknown } | null)?.devoirs;
+					if (Array.isArray(l)) devoirs = l;
+				} catch { /* no file yet, or unreadable: an empty list */ }
+			} else {
+				const site = await siteAdmis();
+				devoirs = visibles(liste, await reglage()).map(d => ({
+					cmid: d.cmid, courseId: d.courseId, course: d.course,
+					dossier: liste.find(b => b.cmid === d.cmid)?.dossier ?? "",
+					name: d.name, state: d.state, due: d.due,
+					url: site ? `${site}/mod/assign/view.php?id=${d.cmid}` : "",
+				}));
+			}
+			await fs.mkdir(deps.dossierDonnees, { recursive: true });
+			const tmp = `${fichierDevoirs}.${process.pid}.tmp`;
+			await fs.writeFile(tmp, JSON.stringify({ version: 1, at: maintenant(), expired, devoirs }), "utf-8");
+			await fs.rename(tmp, fichierDevoirs);
+		});
+		const ok = run.then(() => undefined, e => { console.warn(LOG_PREFIX, "Moodle: assignments file not written:", msg(e)); });
+		ecritureDevoirs = ok;
+		return ok;
+	}
 	async function marquerExpire(): Promise<void> {
 		oublier();
 		await poserEtat({ expired: true });
+		await ecrireDevoirs(null, true);
 		await pousser();
 	}
 
@@ -741,7 +777,7 @@ export function creerMoodle(deps: DepsMoodle): ServiceMoodle {
 					jobs.push(job);
 				}
 			}
-			if (cible.ids === null) cache = { at: maintenant(), liste: devoirs };
+			if (cible.ids === null) { cache = { at: maintenant(), liste: devoirs }; await ecrireDevoirs(devoirs, false); }
 			// A run downloads at most 500 files / 2 GB; the rest waits for the next run.
 			const budget = deps.budget ?? { fichiers: RUN_MAX_FILES, octets: RUN_MAX_BYTES };
 			const { kept: todo, left } = withinBudget(uniqueJobs(jobs), MAX_FILE_BYTES, budget.fichiers, budget.octets);
@@ -886,6 +922,7 @@ export function creerMoodle(deps: DepsMoodle): ServiceMoodle {
 				}
 			}
 			cache = { at: maintenant(), liste };
+			await ecrireDevoirs(liste, false);
 			return liste;
 		});
 		return res ?? [];
