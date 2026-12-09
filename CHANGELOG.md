@@ -13,6 +13,8 @@ release notes.
 
 ## [Unreleased]
 
+## [1.21.34] - 2026-12-09
+
 ### Fixed
 - A JSON file of a Moodle course now downloads instead of failing every time
 
