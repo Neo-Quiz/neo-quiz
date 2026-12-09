@@ -407,6 +407,9 @@ await withSrcModule(mods, async (pur, noms, client, disque, api, garde, jetonMod
 			if (u.pathname === "/redir.pdf") { res.statusCode = 302; res.setHeader("Location", "/ok.pdf?token=tok"); res.end(); return; }
 			if (u.pathname === "/court.pdf") { res.setHeader("Content-Type", "application/pdf"); res.end("12"); return; }
 			if (u.pathname === "/long.pdf") { res.setHeader("Content-Type", "application/pdf"); res.end("1234567890"); return; }
+			// A course file that IS JSON: Moodle serves it as application/json, it is not an error.
+			if (u.pathname === "/rapport.json") { res.setHeader("Content-Type", "application/json"); res.end('{"anomalies":[1,2]}'); return; }
+			if (u.pathname === "/tableau.json") { res.setHeader("Content-Type", "application/json; charset=utf-8"); res.end("[1,2,3]"); return; }
 			res.setHeader("Content-Type", "application/json");
 			res.end('{"error":"x","errorcode":"invalidtoken"}');
 		});
@@ -418,8 +421,15 @@ await withSrcModule(mods, async (pur, noms, client, disque, api, garde, jetonMod
 				{ file: f("ok.pdf", "/ok.pdf", 5), dir }, { file: f("redir.pdf", "/redir.pdf", 5), dir },
 				{ file: f("garde.pdf", "/court.pdf", 5), dir }, { file: f("refus.pdf", "/json", null), dir },
 				{ file: f("trop.pdf", "/long.pdf", 5), dir },
+				{ file: f("rapport.json", "/rapport.json", 19), dir }, { file: f("tableau.json", "/tableau.json", null), dir },
+				// a small JSON file whose download gets Moodle's (longer) error instead: still refused
+				{ file: f("perime.json", "/json", 10), dir },
 			], ALL, (job, err) => done.push([job.file.name, err ? err.code : "ok"]));
-			assert.deepEqual(r.map(x => x.ok), [true, true, false, false, false]);
+			assert.deepEqual(r.map(x => x.ok), [true, true, false, false, false, true, true, false]);
+			assert.equal(fs.existsSync(path.join(dir, "perime.json")), false);
+			assert.deepEqual(done.find(d => d[0] === "perime.json"), ["perime.json", "refused"]);
+			assert.equal(fs.readFileSync(path.join(dir, "rapport.json"), "utf8"), '{"anomalies":[1,2]}');
+			assert.equal(fs.readFileSync(path.join(dir, "tableau.json"), "utf8"), "[1,2,3]");
 			assert.equal(fs.readFileSync(path.join(dir, "ok.pdf"), "utf8"), "12345");
 			assert.equal(Math.round(fs.statSync(path.join(dir, "ok.pdf")).mtimeMs / 1000), 1700000000);
 			assert.equal(fs.readFileSync(path.join(dir, "redir.pdf"), "utf8"), "12345");

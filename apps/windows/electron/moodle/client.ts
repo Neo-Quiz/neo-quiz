@@ -46,6 +46,23 @@ export interface Client {
 	close(): void;
 }
 
+/** Larger than any error Moodle sends in place of a file; a JSON answer above it is a real file. */
+const MAX_ERROR_BYTES = 64 * 1024;
+
+/** Whether a JSON answer to a file download is a Moodle error rather than the file. A course file
+    may itself be JSON (Moodle serves it as application/json): the content type alone cannot tell
+    them apart, so the body decides. An error is an object carrying a string `errorcode`; a body of
+    exactly the announced size is the file, whatever it holds. */
+export function estErreurMoodle(body: string, expected: number | null, size: number): boolean {
+	if (expected != null && size === expected) return false;
+	try {
+		const json = JSON.parse(body);
+		return !!json && typeof json === "object" && !Array.isArray(json) && typeof json.errorcode === "string";
+	} catch {
+		return false;
+	}
+}
+
 function toError(json: { errorcode?: string; message?: string }): MoodleError {
 	const code = json.errorcode || "moodle";
 	const message = json.message || code;
@@ -133,14 +150,20 @@ export function createClient(token: string, origin: string, opts: OptionsClient 
 					fetchHop(next, tmp, expected, redirects + 1).then(resolve, reject);
 					return;
 				}
-				// A Moodle error (token refused...) arrives as JSON instead of the file.
-				if (res.statusCode !== 200 || /json/i.test(String(res.headers["content-type"] || ""))) {
+				const refus = (): MoodleError => new MoodleError("refused", `Moodle refused the file (HTTP ${res.statusCode}).`);
+				if (res.statusCode !== 200) {
 					res.resume();
-					reject(new MoodleError("refused", `Moodle refused the file (HTTP ${res.statusCode}).`));
+					reject(refus());
 					return;
 				}
-				// Never more than announced (or the hard cap): a server cannot fill the disk.
-				const maxBytes = Math.min(expected ?? maxFile, maxFile);
+				// A Moodle error (token refused...) arrives as JSON instead of the file; so does a course
+				// file that is JSON. Both are written, then a small JSON body is read to tell them apart.
+				const json = /json/i.test(String(res.headers["content-type"] || ""));
+				// Never more than announced (or the hard cap): a server cannot fill the disk. A JSON answer
+				// may exceed a small announced size by an error's length at most, so that the error is
+				// still recognised; the caller then refuses a file whose size is not the announced one.
+				const annonce = Math.min(expected ?? maxFile, maxFile);
+				const maxBytes = json ? Math.max(annonce, Math.min(MAX_ERROR_BYTES, maxFile)) : annonce;
 				let seen = 0;
 				const cap = new Transform({
 					transform(chunk: Buffer, _enc, cb) {
@@ -148,7 +171,15 @@ export function createClient(token: string, origin: string, opts: OptionsClient 
 						cb(seen > maxBytes ? new MoodleError("incomplete", "The file is larger than announced.") : null, chunk);
 					},
 				});
-				pipeline(res, cap, fs.createWriteStream(tmp, { flags: "wx" }), err => (err ? reject(err) : resolve()));
+				pipeline(res, cap, fs.createWriteStream(tmp, { flags: "wx" }), err => {
+					if (err) { reject(err); return; }
+					if (json && seen <= MAX_ERROR_BYTES) {
+						let body: string;
+						try { body = fs.readFileSync(tmp, "utf8"); } catch (e) { reject(e); return; }
+						if (estErreurMoodle(body, expected, seen)) { reject(refus()); return; }
+					}
+					resolve();
+				});
 			});
 			const deadline = setTimeout(() => req.destroy(new MoodleError("timeout", "Download took too long.")), fileDeadline);
 			req.on("close", () => clearTimeout(deadline));
