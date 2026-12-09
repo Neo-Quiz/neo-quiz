@@ -13,6 +13,9 @@ release notes.
 
 ## [Unreleased]
 
+### Fixed
+- A small Moodle file already downloaded no longer shows as missing or failed
+
 ## [1.21.34] - 2026-12-09
 
 ### Fixed

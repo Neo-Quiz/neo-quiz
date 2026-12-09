@@ -246,6 +246,30 @@ await withSrcModule(mods, async (pur, noms, client, disque, api, garde, jetonMod
 			["Autre.docx", "missing", null], ["mini.txt", "missing", null], ["cache.pdf", "missing", null], ["profond.pdf", "missing", null],
 		]);
 	});
+	await test("applyStatus: a small file saved under the app's own pretty name counts as present, and updates in place", () => {
+		const dir = tmpdir();
+		const T = 1795612859;
+		const put = (name, bytes, mtime) => { fs.writeFileSync(path.join(dir, name), Buffer.alloc(bytes)); fs.utimesSync(path.join(dir, name), mtime, mtime); };
+		// what a download of "rapport_anomalies_secours.json" (426 B, under the 1 KB renamed-copy floor) writes
+		put("rapport anomalies secours.json", 426, T);
+		put("message rssi.enc", 420, T);
+		put("vieux rapport.json", 300, T - 3600);
+		const file = (name, size, timemodified = T) => ({ name, size, timemodified, status: "missing" });
+		const scan = { sections: [{ activities: [{ files: [
+			file("rapport_anomalies_secours.json", 426), file("message_rssi.enc", 420), file("vieux_rapport.json", 300), file("absent_fichier.json", 10),
+		] }] }] };
+		disque.applyStatus(scan, dir);
+		assert.deepEqual(pur.allFiles(scan).map(x => [x.name, x.status, x.localName || null]), [
+			["rapport_anomalies_secours.json", "present", "rapport anomalies secours.json"],
+			["message_rssi.enc", "present", "message rssi.enc"],
+			["vieux_rapport.json", "outdated", "vieux rapport.json"],
+			["absent_fichier.json", "missing", null],
+		]);
+		// a teacher's newer version replaces the pretty-named copy, never a second file under the raw name
+		const vieux = pur.allFiles(scan)[2];
+		assert.equal(disque.targetName(vieux), "vieux rapport.json");
+		assert.equal(disque.dejaPresent({ file: vieux, dir, target: disque.targetName(vieux) }), false);
+	});
 	await test("pendingDeposits: to hand in, urgent, late, new, ignored", () => {
 		const H = 3600, now = 100 * H * 1000;
 		const act = (id, o) => ({ id, name: `D${id}`, type: "assign", files: [], external: [], deposit: { due: 0, cutoff: 0, status: "new", submittedAt: 0, files: [], ...o } });

@@ -128,6 +128,18 @@ export function applyStatus<T extends { sections: Scan["sections"] }>(scan: T, d
 		f.status = localStatus(f, dir);
 		delete f.localName;
 		if (f.status !== "missing" || !dir) continue;
+		// A NEW file is saved under its pretty name (`targetName`), not Moodle's: looking only for
+		// Moodle's name showed every such file as missing again, and below the renamed-copy floor
+		// (1 KB) nothing else found it. The app's own name is exact evidence, whatever the size.
+		const pretty = prettyName(f.name);
+		if (pretty !== f.name) {
+			const own = localStatus({ name: pretty, timemodified: f.timemodified }, dir);
+			if (own !== "missing") {
+				f.status = own;
+				f.localName = pretty;
+				continue;
+			}
+		}
 		index = index || sizeIndex(dir);
 		const renamed = findRenamed(f, index);
 		if (renamed) {
@@ -219,9 +231,10 @@ export async function downloadFiles<J extends Job>(
 	})));
 }
 
-/** The name a NEW file gets (`prettyName`); a replaced file keeps its name. */
+/** The name a NEW file gets (`prettyName`); a replaced file keeps its name, the one found on
+    disk (`localName`, the pretty name of an earlier download) or else Moodle's. */
 export function targetName(file: MoodleFile): string {
-	return file.status === "outdated" ? file.name : prettyName(file.name);
+	return file.status === "outdated" ? (file.localName ?? file.name) : prettyName(file.name);
 }
 
 /** A local copy at the final name that is not older than Moodle's (an
